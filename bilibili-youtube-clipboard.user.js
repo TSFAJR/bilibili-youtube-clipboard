@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.2.0-beta.1
+// @version      1.2.0-beta.2
 // @description  复制 B 站当前分 P 或抖音公开视频的有声 MP4，或 YouTube 当前视频的播放地址。
 // @match        https://www.bilibili.com/*
 // @match        https://www.youtube.com/*
@@ -285,9 +285,12 @@
   path.setAttribute('d', isBili
     ? 'M7 2h10a2 2 0 0 1 2 2v1H8a4 4 0 0 0-4 4v9H3V6a4 4 0 0 1 4-4ZM9 7h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3V10a3 3 0 0 1 3-3Zm1 4v2h8v-2Zm0 5v2h6v-2Z'
     : 'M4 2h11a2 2 0 0 1 2 2H4v13a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm5 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm0 2v12h11V8H9Z');
+  if (isDouyin) {
+    path.setAttribute('d', 'M9 3V2.5A1.5 1.5 0 0 1 10.5 1h3A1.5 1.5 0 0 1 15 2.5V3h2v3H7V3h2ZM6 4v3.5h12V4h.5A2.5 2.5 0 0 1 21 6.5v14a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 20.5v-14A2.5 2.5 0 0 1 5.5 4H6Zm1.5 7v2h9v-2h-9Zm0 5v2H14v-2H7.5Z');
+  }
   icon.append(path);
   const label = document.createElement('span');
-  label.textContent = button.title;
+  label.textContent = isDouyin ? '复制' : button.title;
   button.append(icon, label);
   slot.append(button);
   const status = document.createElement('div');
@@ -313,12 +316,20 @@
     #vrchat-copy-action button.vrc-yt-default:hover { background:var(--yt-spec-button-chip-background-hover,rgba(127,127,127,.26)); }
     #vrchat-copy-action[data-compact] button > span { display:none; }
     #vrchat-copy-action[data-layout="shorts"] { margin-block:3px; }
-    #vrchat-copy-action[data-layout="douyin"] button { width:40px; height:40px; border:0;
-      border-radius:50%; background:rgba(30,30,35,.55); color:white; padding:8px; }
-    #vrchat-copy-action[data-layout="douyin"] button:hover { background:#494950; }
+    #vrchat-copy-action[data-layout^="douyin"] button { border:0; border-radius:8px; padding:0 4px;
+      background:transparent; color:inherit; font:600 14px/18px system-ui,sans-serif; }
+    #vrchat-copy-action[data-layout="douyin-rail"] button { flex-direction:column; gap:4px;
+      width:48px; height:64px; color:#fff; text-shadow:0 1px 3px #0009; }
+    #vrchat-copy-action[data-layout="douyin-rail"] svg { width:26px; height:26px; filter:drop-shadow(0 1px 2px #0006); }
+    #vrchat-copy-action[data-layout="douyin-row"] button { min-width:64px; min-height:44px; }
+    #vrchat-copy-action[data-layout^="douyin"] button:hover { background:rgba(128,128,128,.2); }
+    @media (max-height:650px) { #vrchat-copy-action[data-layout="douyin-rail"] button { height:48px; gap:1px; } }
     #vrchat-copy-status { position:fixed; z-index:2147483646; bottom:24px; left:50%;
-      transform:translateX(-50%); max-width:88vw; padding:8px 14px; border-radius:8px;
-      background:#232323; color:white; font:14px/1.5 system-ui,sans-serif; pointer-events:none; }
+      transform:translateX(-50%); max-width:88vw; padding:11px 18px; border-radius:8px;
+      background:#232323; color:white; font:600 15px/1.5 system-ui,sans-serif; pointer-events:none;
+      box-shadow:0 3px 16px #0005; }
+    #vrchat-copy-status[data-state="success"] { background:#087a40; }
+    #vrchat-copy-status[data-state="error"] { background:#c62838; }
     #vrchat-copy-status:empty { display:none; }
   `;
   document.head.append(style);
@@ -341,8 +352,14 @@
       share = [...shares].find(control => control.dataset.e2e === 'video-share-icon-container' && control.getBoundingClientRect().width) ||
         [...shares].find(control => control.getBoundingClientRect().width);
       row = share?.parentElement;
-      layout = 'douyin';
-      slot.toggleAttribute('data-compact', true);
+      layout = share?.dataset.e2e === 'video-share-icon-container' ? 'douyin-row' : 'douyin-rail';
+      if (row && layout === 'douyin-rail') {
+        // 分享按钮的父节点也是弹层的悬停触发区。找到收藏等操作共用的外层，再插入独立项。
+        const peers = '[data-e2e="video-player-collect"], [data-e2e="video-player-digg"], [data-e2e="video-play-more"]';
+        while (row && row !== video.card && !row.querySelector(peers)) row = row.parentElement;
+        if (row === video.card) row = null;
+        if (row) share = row.querySelector('[data-e2e="video-player-collect"]') || share;
+      }
     } else if (isBili) {
       share = document.querySelector('.video-toolbar-left #share-btn-outer, .video-toolbar-left .video-share, #arc_toolbar_report .share');
       // Vue 接管服务端 HTML 前改动工具栏，会导致页面重建并清空顶部导航。
@@ -375,7 +392,9 @@
       if (button.className !== className) button.className = className;
       slot.toggleAttribute('data-compact', layout === 'shorts' || (share && !share.innerText.trim()));
     }
-    if (anchor && layout === 'shorts' && innerHeight < 600) {
+    if (anchor && layout === 'douyin-rail') {
+      if (anchor.previousElementSibling !== slot) anchor.before(slot);
+    } else if (anchor && layout === 'shorts' && innerHeight < 600) {
       // 较矮的窗口里，分享下方可能超出可见区域。
       if (anchor.previousElementSibling !== slot) anchor.before(slot);
     } else if (anchor) {
@@ -386,8 +405,9 @@
     }
   }
 
-  function showStatus(message) {
+  function showStatus(message, state = 'pending') {
     if (!status.isConnected && message) document.body.append(status);
+    status.dataset.state = state;
     status.textContent = message;
   }
   let currentKey;
@@ -426,9 +446,9 @@
       } catch {
         throw new Error('写入剪贴板失败，请检查油猴剪贴板权限');
       }
-      if (active === request) showStatus('已复制');
+      if (active === request) showStatus('已复制', 'success');
     } catch (error) {
-      if (active === request) showStatus(describe(error, isDouyin ? '无法在站外读取此抖音视频' : '无法连接 B 站接口，请检查网络'));
+      if (active === request) showStatus('复制失败：' + describe(error, isDouyin ? '无法在站外读取此抖音视频' : '无法连接 B 站接口，请检查网络'), 'error');
     } finally {
       if (active === request) {
         active = null;
