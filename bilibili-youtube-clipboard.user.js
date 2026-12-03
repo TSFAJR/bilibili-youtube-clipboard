@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         复制到 VRChat · Bilibili / YouTube
-// @namespace    local.vrchat.video-link
-// @version      1.1.1
+// @name         复制到剪切板
+// @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
+// @version      1.1.2
 // @description  一键复制 B 站当前分 P 的完整有声 MP4，或 YouTube 当前视频的标准播放地址。
 // @match        https://www.bilibili.com/*
 // @match        https://www.youtube.com/*
