@@ -1,0 +1,329 @@
+// ==UserScript==
+// @name         复制到 VRChat · Bilibili / YouTube
+// @namespace    local.vrchat.video-link
+// @version      1.1.1
+// @description  一键复制 B 站当前分 P 的完整有声 MP4，或 YouTube 当前视频的标准播放地址。
+// @match        https://www.bilibili.com/*
+// @match        https://www.youtube.com/*
+// @match        https://m.youtube.com/*
+// @run-at       document-idle
+// @noframes
+// @grant        GM.setClipboard
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  function currentVideo() {
+    const url = new URL(location.href);
+    if (url.hostname === 'www.bilibili.com') {
+      const id = /^\/video\/(BV[0-9A-Za-z]{10}|av[1-9]\d*)\/?$/.exec(url.pathname)?.[1];
+      if (!id) return null;
+      const page = Number(url.searchParams.get('p') ?? 1);
+      return { key: id + ':' + page, id, page };
+    }
+    const id = url.pathname === '/watch' ? url.searchParams.get('v')
+      : /^\/shorts\/([\w-]+)\/?$/.exec(url.pathname)?.[1];
+    if (!id || !/^[\w-]{11}$/.test(id)) return null;
+    return { key: id, youtube: 'https://www.youtube.com/watch?v=' + id };
+  }
+  async function biliApi(path, params, signal) {
+    const url = new URL(path, 'https://api.bilibili.com');
+    url.search = new URLSearchParams(params);
+    const response = await fetch(url, {
+      credentials: 'include', cache: 'no-store',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+    });
+    if (!response.ok) throw new Error('B 站接口返回 HTTP ' + response.status);
+    const body = await response.json();
+    if (body.code !== 0) throw new Error('B 站接口：' + (body.message || '请求失败') + '（' + body.code + '）');
+    return body.data;
+  }
+
+  // 只读取 MP4 的 box 头部和轨道类型。按 box 大小跳过媒体数据，包括位于 moov 之前的 mdat。
+  async function checkTracks(url, fileSize, signal) {
+    const windowSize = 16384;
+    let windowStart = -1;
+    let bytes = new Uint8Array();
+    async function read(offset, count) {
+      if (offset < windowStart || offset + count > windowStart + bytes.length) {
+        const end = Math.min(offset + windowSize, fileSize) - 1;
+        const response = await fetch(url, {
+          headers: { Range: 'bytes=' + offset + '-' + end },
+          credentials: 'omit', referrerPolicy: 'no-referrer', signal,
+        });
+        if (response.status !== 206) {
+          await response.body?.cancel();
+          throw new Error(response.ok ? 'CDN 不支持分段读取，无法验证音视频轨' : 'CDN 返回 HTTP ' + response.status);
+        }
+        bytes = new Uint8Array(await response.arrayBuffer());
+        windowStart = offset;
+      }
+      const start = offset - windowStart;
+      if (start + count > bytes.length) throw new Error('MP4 文件头不完整');
+      return new DataView(bytes.buffer, start, count);
+    }
+    const fourCC = (view, start) => String.fromCharCode(
+      view.getUint8(start), view.getUint8(start + 1), view.getUint8(start + 2), view.getUint8(start + 3)
+    );
+    async function* boxes(start, end) {
+      while (start + 8 <= end) {
+        const header = await read(start, 8);
+        let size = header.getUint32(0);
+        const type = fourCC(header, 4);
+        let headerSize = 8;
+        if (size === 1) {
+          size = Number((await read(start + 8, 8)).getBigUint64(0));
+          headerSize = 16;
+        } else if (size === 0) {
+          size = end - start;
+        }
+        if (!Number.isSafeInteger(size) || size < headerSize || size > end - start) {
+          throw new Error('MP4 文件结构不完整');
+        }
+        yield { type, start: start + headerSize, end: start + size };
+        start += size;
+      }
+    }
+    const tracks = new Set();
+    async function inspect(start, end, depth) {
+      const expected = ['moov', 'trak', 'mdia', 'hdlr'][depth];
+      for await (const box of boxes(start, end)) {
+        if (box.type !== expected) continue;
+        if (expected === 'hdlr') {
+          if (box.end - box.start < 12) throw new Error('MP4 轨道信息不完整');
+          tracks.add(fourCC(await read(box.start + 8, 4), 0));
+        } else {
+          await inspect(box.start, box.end, depth + 1);
+        }
+        if (tracks.has('vide') && tracks.has('soun')) return;
+      }
+    }
+    await inspect(0, fileSize, 0);
+    if (!tracks.has('vide') || !tracks.has('soun')) throw new Error('此 MP4 缺少视频轨或音轨');
+  }
+
+  async function bilibiliLink(video, signal) {
+    if (!Number.isSafeInteger(video.page) || video.page < 1) throw new Error('分 P 编号无效');
+    const ids = video.id.startsWith('BV') ? { bvid: video.id } : { aid: video.id.slice(2) };
+    const pages = await biliApi('/x/player/pagelist', ids, signal);
+    const part = Array.isArray(pages) && pages.find(item => Number(item.page) === video.page);
+    if (!part?.cid) throw new Error('找不到当前分 P（P' + video.page + '）');
+    const playId = ids.bvid ? ids : { avid: ids.aid };
+    const checked = new Set();
+    let reason = '当前视频没有可用的完整有声 MP4';
+    let mediaError = '';
+    for (const qn of [116, 80, 64, 32, 16]) {
+      const data = await biliApi('/x/player/playurl', {
+        ...playId, cid: part.cid, qn, type: 'mp4', fnval: 0, fnver: 0,
+        platform: 'html5', high_quality: 1, otype: 'json',
+      }, signal);
+      if (!data) throw new Error('B 站未返回播放信息');
+      const segments = data.durl;
+      if (Number(data.is_preview) === 1) throw new Error('当前只提供试看地址');
+      if (!Array.isArray(segments) || segments.length === 0) {
+        if (data.dash) reason = '当前视频仅提供分离音视频轨';
+        continue;
+      }
+      if (segments.length > 1) {
+        reason = '当前视频分为多段';
+        continue;
+      }
+      const segment = segments[0];
+      const length = Number(segment.length);
+      // 分 P 时长以秒计，播放接口以毫秒计；允许容器时长取整产生的小幅差异。
+      if (!(length > 0) || length + 2000 < Math.max(Number(part.duration || 0) * 1000, Number(data.timelength || 0))) {
+        reason = '返回的媒体未覆盖当前分 P 的完整时长';
+        continue;
+      }
+      const size = Number(segment.size);
+      if (!Number.isSafeInteger(size) || size < 8) continue;
+      for (const link of [segment.url, ...(segment.backup_url || [])]) {
+        if (typeof link !== 'string' || !URL.canParse(link)) continue;
+        const url = new URL(link);
+        if (url.protocol !== 'https:' || checked.has(link)) continue;
+        if (!/^mp4(?:$|_)/i.test(data.format || '') && !/\.mp4$/i.test(url.pathname)) continue;
+        checked.add(link);
+        try {
+          await checkTracks(link, size, AbortSignal.any([signal, AbortSignal.timeout(10000)]));
+          return link;
+        } catch (error) {
+          signal.throwIfAborted();
+          mediaError = describe(error, 'CDN 读取失败，请检查网络或稍后重试');
+        }
+      }
+    }
+    throw new Error(mediaError || reason);
+  }
+
+  function describe(error, networkMessage) {
+    if (error.name === 'TimeoutError') return '读取超时，请重试';
+    if (error.name === 'TypeError') return networkMessage;
+    if (error.name === 'SyntaxError') return 'B 站返回的播放信息格式异常';
+    return error.message || networkMessage;
+  }
+
+  const isBili = location.hostname === 'www.bilibili.com';
+  const slot = document.createElement('span');
+  slot.id = 'vrchat-copy-action';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.title = '复制到剪切板';
+  button.setAttribute('aria-label', button.title);
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(icon.namespaceURI, 'path');
+  path.setAttribute('fill', 'currentColor');
+  path.setAttribute('fill-rule', 'evenodd');
+  path.setAttribute('d', isBili
+    ? 'M7 2h10a2 2 0 0 1 2 2v1H8a4 4 0 0 0-4 4v9H3V6a4 4 0 0 1 4-4ZM9 7h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3V10a3 3 0 0 1 3-3Zm1 4v2h8v-2Zm0 5v2h6v-2Z'
+    : 'M4 2h11a2 2 0 0 1 2 2H4v13a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm5 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm0 2v12h11V8H9Z');
+  icon.append(path);
+  const label = document.createElement('span');
+  label.textContent = button.title;
+  button.append(icon, label);
+  slot.append(button);
+  const status = document.createElement('div');
+  status.id = 'vrchat-copy-status';
+  status.setAttribute('role', 'status');
+
+  const style = document.createElement('style');
+  style.textContent = `
+    #vrchat-copy-action { display:inline-flex; align-items:center; align-self:center; flex:none; }
+    #vrchat-copy-action button { display:inline-flex; align-items:center; justify-content:center;
+      box-sizing:border-box; flex:none; gap:6px; cursor:pointer; white-space:nowrap; }
+    #vrchat-copy-action button:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
+    #vrchat-copy-action button:disabled { opacity:.65; cursor:progress; }
+    #vrchat-copy-action svg { display:block; width:24px; height:24px; flex:none; pointer-events:none; }
+    #vrchat-copy-action[data-layout="bili"] button { padding:0; height:28px; background:transparent;
+      border:0; font:inherit; font-size:14px; color:var(--text2,#61666d); }
+    #vrchat-copy-action[data-layout="bili"] svg { width:28px; height:28px; padding:2px; box-sizing:border-box; }
+    #vrchat-copy-action[data-layout="bili"] button:hover { color:var(--brand_blue,#00aeec); }
+    #vrchat-copy-action[data-layout="watch"] { margin-inline-start:8px; }
+    #vrchat-copy-action button.vrc-yt-default { height:36px; padding:0 12px; border:0; border-radius:18px;
+      background:var(--yt-spec-badge-chip-background,rgba(127,127,127,.16));
+      color:var(--yt-spec-text-primary,inherit); font:500 14px Roboto,Arial,sans-serif; }
+    #vrchat-copy-action button.vrc-yt-default:hover { background:var(--yt-spec-button-chip-background-hover,rgba(127,127,127,.26)); }
+    #vrchat-copy-action[data-compact] button > span { display:none; }
+    #vrchat-copy-action[data-layout="shorts"] { margin-block:3px; }
+    #vrchat-copy-status { position:fixed; z-index:2147483646; bottom:24px; left:50%;
+      transform:translateX(-50%); max-width:88vw; padding:8px 14px; border-radius:8px;
+      background:#232323; color:white; font:14px/1.5 system-ui,sans-serif; pointer-events:none; }
+    #vrchat-copy-status:empty { display:none; }
+  `;
+  document.head.append(style);
+
+  function youtubeShare(row) {
+    for (const control of row.querySelectorAll('button, [role="button"]')) {
+      if (slot.contains(control) || !control.getClientRects().length) continue;
+      const name = control.getAttribute('aria-label') || control.title || control.textContent.trim();
+      // 图标也可识别使用其他界面语言的分享操作。
+      if (/^(分享|共享|共用|share\b|teilen\b|partager\b|compartir\b|シェア|공유)/i.test(name) ||
+          control.closest('#share-button') || control.querySelector('path[d^="M10 3.158V7.51"]')) return control;
+    }
+    return null;
+  }
+
+  function placeButton() {
+    let row, share, layout;
+    if (isBili) {
+      share = document.querySelector('.video-toolbar-left #share-btn-outer, .video-toolbar-left .video-share, #arc_toolbar_report .share');
+      row = share?.closest('.video-toolbar-left-main, .video-toolbar-left, .ops');
+      layout = 'bili';
+    } else {
+      const shorts = location.pathname.startsWith('/shorts/');
+      layout = shorts ? 'shorts' : 'watch';
+      const rows = document.querySelectorAll(shorts
+        ? 'reel-action-bar-view-model, ytd-reel-video-renderer #actions, ytm-reel-player-overlay-renderer .reel-player-overlay-actions'
+        : 'ytd-watch-metadata #top-level-buttons-computed, #info #top-level-buttons-computed, ytm-slim-video-action-bar-renderer .slim-video-action-bar-actions');
+      for (const candidate of rows) {
+        const rect = candidate.getBoundingClientRect();
+        if (!rect.height || (shorts && (rect.bottom <= 0 || rect.top >= innerHeight))) continue;
+        row = candidate;
+        share = youtubeShare(row);
+        if (share) break;
+      }
+    }
+    if (!row) { slot.remove(); return; }
+    // 插在分享控件的整个包装节点后，避免触发原生分享菜单。
+    let anchor = share;
+    while (anchor && anchor.parentElement !== row) anchor = anchor.parentElement;
+    if (slot.dataset.layout !== layout) slot.dataset.layout = layout;
+    if (!isBili) {
+      const classes = [...(share?.classList || [])].filter(name => /^ytSpecButtonShapeNext|^yt-spec-button-shape-next/.test(name));
+      const className = classes.join(' ') || 'vrc-yt-default';
+      if (button.className !== className) button.className = className;
+      slot.toggleAttribute('data-compact', layout === 'shorts' || (share && !share.innerText.trim()));
+    }
+    if (anchor && layout === 'shorts' && innerHeight < 600) {
+      // 较矮的窗口里，分享下方可能超出可见区域。
+      if (anchor.previousElementSibling !== slot) anchor.before(slot);
+    } else if (anchor) {
+      if (anchor.nextElementSibling !== slot) anchor.after(slot);
+    } else if (slot.parentElement !== row) {
+      // 窄屏布局可能把“分享”收入更多菜单，仍在播放器下方操作栏保留入口。
+      row.append(slot);
+    }
+  }
+
+  function showStatus(message) {
+    if (!status.isConnected && message) document.body.append(status);
+    status.textContent = message;
+  }
+  let currentKey;
+  let active;
+  let resetTimer;
+
+  function refresh() {
+    const video = currentVideo();
+    if (video?.key !== currentKey) {
+      currentKey = video?.key;
+      active?.abort();
+      active = null;
+      clearTimeout(resetTimer);
+      button.disabled = false;
+      showStatus('');
+    }
+    if (video) placeButton();
+    else slot.remove();
+    return video;
+  }
+
+  button.addEventListener('click', async event => {
+    event.stopPropagation();
+    const video = refresh();
+    if (!video || active) return;
+    const request = new AbortController();
+    active = request;
+    clearTimeout(resetTimer);
+    button.disabled = true;
+    showStatus(video.youtube ? '正在复制…' : '正在检查播放地址…');
+    try {
+      const link = video.youtube || await bilibiliLink(video, request.signal);
+      if (refresh()?.key !== video.key || request.signal.aborted) return;
+      try {
+        await GM.setClipboard(link, 'text');
+      } catch {
+        throw new Error('写入剪贴板失败，请检查油猴剪贴板权限');
+      }
+      if (active === request) showStatus('已复制');
+    } catch (error) {
+      if (active === request) showStatus(describe(error, '无法连接 B 站接口，请检查网络'));
+    } finally {
+      if (active === request) {
+        active = null;
+        button.disabled = false;
+        resetTimer = setTimeout(() => showStatus(''), 5000);
+      }
+    }
+  });
+
+  refresh();
+  window.navigation?.addEventListener('currententrychange', refresh);
+  window.addEventListener('popstate', refresh);
+  window.addEventListener('pageshow', refresh);
+  document.addEventListener('yt-navigate-finish', refresh);
+  // 兼容不发送导航事件的站内跳转和页面根节点替换。
+  setInterval(refresh, 600);
+})();
