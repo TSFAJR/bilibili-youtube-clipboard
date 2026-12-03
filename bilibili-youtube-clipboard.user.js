@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.2.1
+// @version      1.2.2
 // @updateURL    https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @downloadURL  https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @description  复制 B 站当前分 P 或抖音公开视频的有声 MP4，或 YouTube 当前视频的播放地址。
@@ -12,6 +12,8 @@
 // @match        https://open.douyin.com/player/video*
 // @run-at       document-idle
 // @grant        GM.setClipboard
+// @grant        GM.xmlHttpRequest
+// @connect      douyinvod.com
 // ==/UserScript==
 
 (() => {
@@ -35,10 +37,11 @@
     if (window !== window.parent && window.name === bridgeTag && id) {
       const report = () => {
         const video = document.querySelector('#mse video, video');
-        const link = mediaURL(video?.currentSrc) || mediaURL(video?.getAttribute('src')) ||
-          mediaURL(video?.querySelector('source')?.src);
-        if (!link) return false;
-        window.parent.postMessage({ tag: bridgeTag, id, link }, douyinSite);
+        if (!video) return false;
+        const sources = [video.currentSrc, video.getAttribute('src'), ...Array.from(video.querySelectorAll('source'), el => el.src)];
+        const links = [...new Set(sources.map(mediaURL).filter(Boolean))];
+        if (!links.length) return false;
+        window.parent.postMessage({ tag: bridgeTag, id, links }, douyinSite);
         return true;
       };
       if (!report()) {
@@ -80,7 +83,7 @@
     return id ? { key: 'dy:' + id, id, card } : null;
   }
 
-  function embedLink(id, signal) {
+  function embedLinks(id, signal) {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       const frame = document.createElement('iframe');
@@ -98,8 +101,9 @@
       const onMessage = event => {
         if (event.origin !== embedSite || event.source !== frame.contentWindow ||
             event.data?.tag !== bridgeTag || event.data.id !== id) return;
-        const link = mediaURL(event.data.link);
-        if (link) { stop(); resolve(link); }
+        if (!Array.isArray(event.data.links)) return;
+        const links = event.data.links.filter(link => typeof link === 'string').map(mediaURL).filter(Boolean);
+        if (links.length) { stop(); resolve(links); }
       };
       const timer = setTimeout(() => { stop(); reject(new Error('官方播放器未提供当前作品的 MP4 地址')); }, 20000);
       window.addEventListener('message', onMessage);
@@ -136,28 +140,69 @@
     return body.data;
   }
 
+  class ExternalPlaybackDenied extends Error {
+    constructor() { super('抖音 CDN 拒绝站外播放（HTTP 403）'); }
+  }
+
+  async function readDouyinRange(url, start, end, signal) {
+    signal.throwIfAborted();
+    const request = GM.xmlHttpRequest({
+      method: 'GET', url, anonymous: true, nocache: true, redirect: 'error',
+      headers: { Range: 'bytes=' + start + '-' + end, Referer: '' }, responseType: 'arraybuffer',
+      onprogress(event) {
+        // 忽略 Range 的 CDN 可能尝试返回整段视频。
+        if (event.loaded > 65536) request.abort();
+      },
+    });
+    const abort = () => request.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const result = await request;
+      signal.throwIfAborted();
+      if (result.status === 403) throw new ExternalPlaybackDenied();
+      if (result.status !== 206) throw new Error('站外分段读取失败（HTTP ' + result.status + '）');
+      const range = /^content-range:\s*bytes (\d+)-(\d+)\/(\d+)\s*$/im.exec(result.responseHeaders);
+      const total = Number(range?.[3]);
+      const bytes = new Uint8Array(result.response);
+      if (!range || !Number.isSafeInteger(total) || total < 8 || Number(range[1]) !== start ||
+          Number(range[2]) !== Math.min(end, total - 1) || bytes.length !== Number(range[2]) - start + 1) {
+        throw new Error('抖音 CDN 返回的文件范围与请求不一致');
+      }
+      return { bytes, total };
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof Error) throw error;
+      throw new Error('站外读取失败，请检查网络或油猴的 CDN 访问权限');
+    } finally {
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
   // 只读取 MP4 的 box 头部和轨道类型。按 box 大小跳过媒体数据，包括位于 moov 之前的 mdat。
   async function checkTracks(url, fileSize, signal) {
     const windowSize = 16384;
+    const external = fileSize == null;
     let windowStart = -1;
     let bytes = new Uint8Array();
     async function read(offset, count) {
       if (offset < windowStart || offset + count > windowStart + bytes.length) {
         const end = Math.min(offset + windowSize, fileSize ?? Infinity) - 1;
-        const response = await fetch(url, {
-          headers: { Range: 'bytes=' + offset + '-' + end },
-          credentials: 'omit', referrerPolicy: 'no-referrer', signal,
-        });
-        if (response.status !== 206) {
-          await response.body?.cancel();
-          throw new Error(response.ok ? 'CDN 不支持分段读取，无法验证音视频轨' : 'CDN 返回 HTTP ' + response.status);
+        if (external) {
+          const part = await readDouyinRange(url, offset, end, signal);
+          if (fileSize != null && fileSize !== part.total) throw new Error('抖音 CDN 返回的文件大小发生变化');
+          fileSize = part.total;
+          bytes = part.bytes;
+        } else {
+          const response = await fetch(url, {
+            headers: { Range: 'bytes=' + offset + '-' + end },
+            credentials: 'omit', referrerPolicy: 'no-referrer', signal,
+          });
+          if (response.status !== 206) {
+            await response.body?.cancel();
+            throw new Error(response.ok ? 'CDN 不支持分段读取，无法验证音视频轨' : 'CDN 返回 HTTP ' + response.status);
+          }
+          bytes = new Uint8Array(await response.arrayBuffer());
         }
-        if (fileSize == null) {
-          const range = /^bytes 0-\d+\/(\d+)$/i.exec(response.headers.get('Content-Range') || '');
-          fileSize = Number(range?.[1]);
-          if (!Number.isSafeInteger(fileSize) || fileSize < 8) throw new Error('无法确认 MP4 文件大小');
-        }
-        bytes = new Uint8Array(await response.arrayBuffer());
         windowStart = offset;
       }
       const start = offset - windowStart;
@@ -203,12 +248,35 @@
     if (fileSize == null) await read(0, 8);
     await inspect(0, fileSize, 0);
     if (!tracks.has('vide') || !tracks.has('soun')) throw new Error('此 MP4 缺少视频轨或音轨');
+    if (external) await read(fileSize - 1, 1);
   }
 
   async function douyinLink(video, signal) {
-    const link = await embedLink(video.id, signal);
-    await checkTracks(link, null, AbortSignal.any([signal, AbortSignal.timeout(12000)]));
-    return link;
+    const checked = new Set();
+    let lastError;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let links;
+      try {
+        links = await embedLinks(video.id, signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        throw lastError || error;
+      }
+      for (const link of links) {
+        if (checked.has(link)) continue;
+        checked.add(link);
+        try {
+          await checkTracks(link, null, AbortSignal.any([signal, AbortSignal.timeout(12000)]));
+          return link;
+        } catch (error) {
+          signal.throwIfAborted();
+          lastError = error;
+        }
+      }
+      // 官方播放器有时会重新分配 CDN，只尝试它实际返回的新地址。
+      if (!(lastError instanceof ExternalPlaybackDenied)) break;
+    }
+    throw lastError;
   }
 
   async function bilibiliLink(video, signal) {
