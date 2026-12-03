@@ -1,21 +1,115 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.1.3
-// @description  一键复制 B 站当前分 P 的完整有声 MP4，或 YouTube 当前视频的标准播放地址。
+// @version      1.2.0-beta.1
+// @description  复制 B 站当前分 P 或抖音公开视频的有声 MP4，或 YouTube 当前视频的播放地址。
 // @match        https://www.bilibili.com/*
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
+// @match        https://www.douyin.com/*
+// @match        https://open.douyin.com/player/video*
 // @run-at       document-idle
-// @noframes
 // @grant        GM.setClipboard
 // ==/UserScript==
 
 (() => {
   'use strict';
 
+  const douyinSite = 'https://www.douyin.com';
+  const embedSite = 'https://open.douyin.com';
+  const bridgeTag = 'clipboard-douyin-mp4';
+  const isDouyin = location.origin === douyinSite;
+  const workId = value => /^\d{16,20}$/.test(value || '') ? value : null;
+
+  function mediaURL(value) {
+    if (!value || !URL.canParse(value, embedSite)) return null;
+    const url = new URL(value, embedSite);
+    return url.protocol === 'https:' && /(^|\.)douyinvod\.com$/.test(url.hostname) ? url.href : null;
+  }
+
+  // 只在本脚本创建的官方播放器内读取它自己的 video；其他嵌入页不运行按钮逻辑。
+  if (location.origin === embedSite) {
+    const id = workId(new URL(location.href).searchParams.get('vid'));
+    if (window !== window.parent && window.name === bridgeTag && id) {
+      const report = () => {
+        const video = document.querySelector('#mse video, video');
+        const link = mediaURL(video?.currentSrc) || mediaURL(video?.getAttribute('src')) ||
+          mediaURL(video?.querySelector('source')?.src);
+        if (!link) return false;
+        window.parent.postMessage({ tag: bridgeTag, id, link }, douyinSite);
+        return true;
+      };
+      if (!report()) {
+        const timer = setInterval(() => { if (report()) clearInterval(timer); }, 250);
+        setTimeout(() => clearInterval(timer), 20000);
+      }
+    }
+    return;
+  }
+  if (window !== window.top) return;
+
+  function douyinVideo(url) {
+    const explicit = workId(url.searchParams.get('modal_id')) || workId(/^\/video\/(\d+)\/?$/.exec(url.pathname)?.[1]);
+    const cards = document.querySelectorAll('[data-e2e="video-detail"], [data-e2e="feed-active-video"], [id="sliderVideo"]');
+    let card = null, bestArea = 0;
+    for (const item of cards) {
+      const box = item.getBoundingClientRect();
+      const area = Math.max(0, Math.min(innerWidth, box.right) - Math.max(0, box.left)) *
+        Math.max(0, Math.min(innerHeight, box.bottom) - Math.max(0, box.top));
+      if (area > bestArea) { card = item; bestArea = area; }
+    }
+    if (!card) return null;
+    const identified = card.closest('[data-e2e-vid], [data-aweme-id], [data-item-id]');
+    let id = workId(identified?.getAttribute('data-e2e-vid')) || workId(identified?.getAttribute('data-aweme-id')) ||
+      workId(identified?.getAttribute('data-item-id'));
+    if (!id) {
+      const info = card.querySelector('[data-e2e="video-info"], [data-e2e="detail-video-info"], [id="video-info-wrap"]');
+      const ids = new Set();
+      for (const a of (info || card).querySelectorAll('a[href*="aweme_id="], a[href*="/video/"]')) {
+        const href = new URL(a.href);
+        if (href.origin !== douyinSite) continue;
+        const value = workId(href.searchParams.get('aweme_id')) || workId(/^\/video\/(\d+)\/?$/.exec(href.pathname)?.[1]);
+        if (value) ids.add(value);
+      }
+      if (ids.size === 1) id = ids.values().next().value;
+    }
+    if (explicit && id && explicit !== id) return null;
+    id = id || explicit;
+    return id ? { key: 'dy:' + id, id, card } : null;
+  }
+
+  function embedLink(id, signal) {
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const frame = document.createElement('iframe');
+      frame.name = bridgeTag;
+      frame.setAttribute('aria-hidden', 'true');
+      frame.tabIndex = -1;
+      frame.style.cssText = 'position:fixed;left:-10000px;width:320px;height:180px;border:0;pointer-events:none';
+      const stop = () => {
+        clearTimeout(timer);
+        window.removeEventListener('message', onMessage);
+        signal.removeEventListener('abort', onAbort);
+        frame.remove();
+      };
+      const onAbort = () => { stop(); reject(signal.reason); };
+      const onMessage = event => {
+        if (event.origin !== embedSite || event.source !== frame.contentWindow ||
+            event.data?.tag !== bridgeTag || event.data.id !== id) return;
+        const link = mediaURL(event.data.link);
+        if (link) { stop(); resolve(link); }
+      };
+      const timer = setTimeout(() => { stop(); reject(new Error('官方播放器未提供当前作品的 MP4 地址')); }, 20000);
+      window.addEventListener('message', onMessage);
+      signal.addEventListener('abort', onAbort, { once: true });
+      frame.src = embedSite + '/player/video?vid=' + id + '&autoplay=0';
+      document.body.append(frame);
+    });
+  }
+
   function currentVideo() {
     const url = new URL(location.href);
+    if (isDouyin) return douyinVideo(url);
     if (url.hostname === 'www.bilibili.com') {
       const id = /^\/video\/(BV[0-9A-Za-z]{10}|av[1-9]\d*)\/?$/.exec(url.pathname)?.[1];
       if (!id) return null;
@@ -47,7 +141,7 @@
     let bytes = new Uint8Array();
     async function read(offset, count) {
       if (offset < windowStart || offset + count > windowStart + bytes.length) {
-        const end = Math.min(offset + windowSize, fileSize) - 1;
+        const end = Math.min(offset + windowSize, fileSize ?? Infinity) - 1;
         const response = await fetch(url, {
           headers: { Range: 'bytes=' + offset + '-' + end },
           credentials: 'omit', referrerPolicy: 'no-referrer', signal,
@@ -55,6 +149,11 @@
         if (response.status !== 206) {
           await response.body?.cancel();
           throw new Error(response.ok ? 'CDN 不支持分段读取，无法验证音视频轨' : 'CDN 返回 HTTP ' + response.status);
+        }
+        if (fileSize == null) {
+          const range = /^bytes 0-\d+\/(\d+)$/i.exec(response.headers.get('Content-Range') || '');
+          fileSize = Number(range?.[1]);
+          if (!Number.isSafeInteger(fileSize) || fileSize < 8) throw new Error('无法确认 MP4 文件大小');
         }
         bytes = new Uint8Array(await response.arrayBuffer());
         windowStart = offset;
@@ -99,8 +198,15 @@
         if (tracks.has('vide') && tracks.has('soun')) return;
       }
     }
+    if (fileSize == null) await read(0, 8);
     await inspect(0, fileSize, 0);
     if (!tracks.has('vide') || !tracks.has('soun')) throw new Error('此 MP4 缺少视频轨或音轨');
+  }
+
+  async function douyinLink(video, signal) {
+    const link = await embedLink(video.id, signal);
+    await checkTracks(link, null, AbortSignal.any([signal, AbortSignal.timeout(12000)]));
+    return link;
   }
 
   async function bilibiliLink(video, signal) {
@@ -207,6 +313,9 @@
     #vrchat-copy-action button.vrc-yt-default:hover { background:var(--yt-spec-button-chip-background-hover,rgba(127,127,127,.26)); }
     #vrchat-copy-action[data-compact] button > span { display:none; }
     #vrchat-copy-action[data-layout="shorts"] { margin-block:3px; }
+    #vrchat-copy-action[data-layout="douyin"] button { width:40px; height:40px; border:0;
+      border-radius:50%; background:rgba(30,30,35,.55); color:white; padding:8px; }
+    #vrchat-copy-action[data-layout="douyin"] button:hover { background:#494950; }
     #vrchat-copy-status { position:fixed; z-index:2147483646; bottom:24px; left:50%;
       transform:translateX(-50%); max-width:88vw; padding:8px 14px; border-radius:8px;
       background:#232323; color:white; font:14px/1.5 system-ui,sans-serif; pointer-events:none; }
@@ -225,9 +334,16 @@
     return null;
   }
 
-  function placeButton() {
+  function placeButton(video) {
     let row, share, layout;
-    if (isBili) {
+    if (isDouyin) {
+      const shares = video.card.querySelectorAll('[data-e2e="video-share-icon-container"], [data-e2e="video-player-share"], [data-e2e="feed-share-icon"]');
+      share = [...shares].find(control => control.dataset.e2e === 'video-share-icon-container' && control.getBoundingClientRect().width) ||
+        [...shares].find(control => control.getBoundingClientRect().width);
+      row = share?.parentElement;
+      layout = 'douyin';
+      slot.toggleAttribute('data-compact', true);
+    } else if (isBili) {
       share = document.querySelector('.video-toolbar-left #share-btn-outer, .video-toolbar-left .video-share, #arc_toolbar_report .share');
       // Vue 接管服务端 HTML 前改动工具栏，会导致页面重建并清空顶部导航。
       // 保留原始 DOM，下一次 refresh 会在接管完成后重新尝试。
@@ -253,7 +369,7 @@
     let anchor = share;
     while (anchor && anchor.parentElement !== row) anchor = anchor.parentElement;
     if (slot.dataset.layout !== layout) slot.dataset.layout = layout;
-    if (!isBili) {
+    if (!isBili && !isDouyin) {
       const classes = [...(share?.classList || [])].filter(name => /^ytSpecButtonShapeNext|^yt-spec-button-shape-next/.test(name));
       const className = classes.join(' ') || 'vrc-yt-default';
       if (button.className !== className) button.className = className;
@@ -288,7 +404,7 @@
       button.disabled = false;
       showStatus('');
     }
-    if (video) placeButton();
+    if (video) placeButton(video);
     else slot.remove();
     return video;
   }
@@ -303,7 +419,7 @@
     button.disabled = true;
     showStatus(video.youtube ? '正在复制…' : '正在检查播放地址…');
     try {
-      const link = video.youtube || await bilibiliLink(video, request.signal);
+      const link = video.youtube || await (isDouyin ? douyinLink(video, request.signal) : bilibiliLink(video, request.signal));
       if (refresh()?.key !== video.key || request.signal.aborted) return;
       try {
         await GM.setClipboard(link, 'text');
@@ -312,7 +428,7 @@
       }
       if (active === request) showStatus('已复制');
     } catch (error) {
-      if (active === request) showStatus(describe(error, '无法连接 B 站接口，请检查网络'));
+      if (active === request) showStatus(describe(error, isDouyin ? '无法在站外读取此抖音视频' : '无法连接 B 站接口，请检查网络'));
     } finally {
       if (active === request) {
         active = null;
