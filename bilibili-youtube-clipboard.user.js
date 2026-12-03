@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.2.0
+// @version      1.2.1
 // @updateURL    https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @downloadURL  https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @description  复制 B 站当前分 P 或抖音公开视频的有声 MP4，或 YouTube 当前视频的播放地址。
@@ -295,9 +295,22 @@
   label.textContent = isDouyin ? '复制' : button.title;
   button.append(icon, label);
   slot.append(button);
+  const statusHost = document.createElement('div');
+  statusHost.id = 'vrchat-copy-status';
+  const statusRoot = statusHost.attachShadow({ mode: 'open' });
   const status = document.createElement('div');
-  status.id = 'vrchat-copy-status';
   status.setAttribute('role', 'status');
+  const statusStyle = document.createElement('style');
+  statusStyle.textContent = `
+    [role="status"] { position:fixed; z-index:2147483646; bottom:24px; left:50%;
+      transform:translateX(-50%); max-width:88vw; padding:11px 18px; border-radius:8px;
+      background:#232323; color:#fff; -webkit-text-fill-color:currentColor;
+      font:600 15px/1.5 system-ui,sans-serif; pointer-events:none; box-shadow:0 3px 16px #0005; }
+    [data-state="success"] { background:#087a40; }
+    [data-state="error"] { background:#c62838; }
+    :empty[role="status"] { display:none; }
+  `;
+  statusRoot.append(statusStyle, status);
 
   const style = document.createElement('style');
   style.textContent = `
@@ -326,13 +339,6 @@
     #vrchat-copy-action[data-layout="douyin-row"] button { min-width:64px; min-height:44px; }
     #vrchat-copy-action[data-layout^="douyin"] button:hover { background:rgba(128,128,128,.2); }
     @media (max-height:650px) { #vrchat-copy-action[data-layout="douyin-rail"] button { height:48px; gap:1px; } }
-    #vrchat-copy-status { position:fixed; z-index:2147483646; bottom:24px; left:50%;
-      transform:translateX(-50%); max-width:88vw; padding:11px 18px; border-radius:8px;
-      background:#232323; color:white; font:600 15px/1.5 system-ui,sans-serif; pointer-events:none;
-      box-shadow:0 3px 16px #0005; }
-    #vrchat-copy-status[data-state="success"] { background:#087a40; }
-    #vrchat-copy-status[data-state="error"] { background:#c62838; }
-    #vrchat-copy-status:empty { display:none; }
   `;
   document.head.append(style);
 
@@ -408,7 +414,7 @@
   }
 
   function showStatus(message, state = 'pending') {
-    if (!status.isConnected && message) document.body.append(status);
+    if (!statusHost.isConnected && message) document.body.append(statusHost);
     status.dataset.state = state;
     status.textContent = message;
   }
