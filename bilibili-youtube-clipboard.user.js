@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.2.0-beta.2
+// @version      1.2.0
+// @updateURL    https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
+// @downloadURL  https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @description  复制 B 站当前分 P 或抖音公开视频的有声 MP4，或 YouTube 当前视频的播放地址。
 // @match        https://www.bilibili.com/*
 // @match        https://www.youtube.com/*

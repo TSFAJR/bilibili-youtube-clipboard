@@ -1,0 +1,45 @@
+# 复制到剪切板
+
+在 Bilibili、抖音和 YouTube 播放页点击一次，把当前视频的播放地址复制到剪贴板，再粘贴到 VRChat 世界中的播放器。B 站和抖音复制带音视频轨的 MP4 直链，YouTube 复制标准观看链接。
+
+**[安装或更新正式版](https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js)** · **[下载油猴导入包（ZIP）](https://github.com/TSFAJR/bilibili-youtube-clipboard/releases/latest/download/bilibili-youtube-clipboard.zip)**
+
+## 安装
+
+1. 在浏览器中安装并启用 [Tampermonkey（油猴）](https://www.tampermonkey.net/)。
+2. 点击上方「安装或更新正式版」，在油猴确认页点击「安装」或「更新」。已安装旧版的用户也可以从这里更新。
+3. 刷新已经打开的视频页，让新脚本生效。
+
+如果点击链接后停在英文 **Script Installation** 中转页，下载上方的 ZIP，打开油猴 **管理面板 → 实用工具 → 从 ZIP 文件导入**，选择下载的压缩包，勾选「复制到剪切板」并确认导入。压缩包可以直接导入，无需解压。[油猴导入说明](https://www.tampermonkey.net/faq.php?locale=zh&q=Q106)
+
+## 使用
+
+| 平台 | 在哪里点 | 剪贴板里的内容 |
+| --- | --- | --- |
+| Bilibili | 普通 BV 或 av 视频页，播放器下方的分享键旁。多 P 投稿先切到需要的分 P | 当前分 P 的单文件有声 MP4 直链 |
+| 抖音 | 推荐页右侧收藏星标上方的「复制」，或作品详情页分享键旁的「复制」 | 当前公开视频的 MP4 直链 |
+| YouTube | 普通视频和播放列表在播放器下方操作栏，Shorts 在侧边分享键旁。紧凑布局显示复制图标 | 当前视频的 `https://www.youtube.com/watch?v=视频ID` |
+
+看到绿色 **已复制** 后，把地址粘贴到播放器的 URL 输入框。红色 **复制失败** 会显示原因；如果媒体校验失败，剪贴板会保留之前的内容。B 站和抖音的 CDN 直链有时效，旧链接失效时，回到原作品再复制一次。
+
+## 工作原理
+
+### Bilibili
+
+脚本从页面地址读取 BV 或 av 编号和分 P 序号，通过 `/x/player/pagelist` 找到该分 P 的 `cid`，再向 `/x/player/playurl` 请求 MP4。它从较高清晰度开始，必要时尝试备用地址和较低清晰度。候选地址须为单段，返回的时长须覆盖当前分 P；如果平台只提供多段、分轨或试看内容，脚本会提示原因。
+
+### 抖音
+
+脚本从详情页地址或推荐流中当前可见的视频卡片识别作品 ID。点击时，它临时加载该作品的抖音官方嵌入播放器，从视频元素中读取 HTTPS 媒体地址，再核对消息来源、播放器窗口和作品 ID。这样即使推荐页的视频元素使用仅在当前页面有效的 `blob:` 地址，也有机会取得可在外部使用的 CDN 地址。官方播放器未返回可用地址时，脚本会提示失败。
+
+### MP4 校验与视频切换
+
+B 站和抖音共用一套校验。脚本不携带 Cookie 和页面来源信息，向 CDN 发起 HTTP Range 请求，只读取检查所需的文件片段。收到 `206 Partial Content` 后，它检查 MP4 的 `moov → trak → mdia → hdlr` 结构，确认同时存在视频轨（`vide`）和音轨（`soun`），才调用油猴的 `GM.setClipboard`。解析期间切换作品或分 P 会取消旧请求，避免把上一条视频写进剪贴板。
+
+### YouTube
+
+脚本从普通观看页的 `v` 参数或 Shorts 路径中取出视频 ID，生成标准 `watch` 地址。播放列表、时间戳和分享追踪参数会被移除，由 VRChat 客户端解析当前视频。[VRChat 播放器文档](https://creators.vrchat.com/worlds/udon/video-players/)
+
+## 已复制，但 VRChat 播放失败
+
+先重新复制一条新链接。如果播放器提示 `AccessDenied`，检查实际视频域名是否在允许列表中。对于非受信任域名，观看者需要开启 **Allow Untrusted URLs**；在 Public 和 Group Public 实例中，世界作者还需要把该域名加入世界的 **Video Player Allowed Domains**。[VRChat 视频域名规则](https://creators.vrchat.com/worlds/udon/video-players/www-whitelist/)
