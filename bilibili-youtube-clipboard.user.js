@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.1.2
+// @version      1.1.3
 // @description  一键复制 B 站当前分 P 的完整有声 MP4，或 YouTube 当前视频的标准播放地址。
 // @match        https://www.bilibili.com/*
 // @match        https://www.youtube.com/*
@@ -229,6 +229,9 @@
     let row, share, layout;
     if (isBili) {
       share = document.querySelector('.video-toolbar-left #share-btn-outer, .video-toolbar-left .video-share, #arc_toolbar_report .share');
+      // Vue 接管服务端 HTML 前改动工具栏，会导致页面重建并清空顶部导航。
+      // 保留原始 DOM，下一次 refresh 会在接管完成后重新尝试。
+      if (share?.closest('[data-server-rendered]')) return;
       row = share?.closest('.video-toolbar-left-main, .video-toolbar-left, .ops');
       layout = 'bili';
     } else {
