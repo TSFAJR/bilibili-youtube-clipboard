@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.2.2
+// @version      1.2.3
 // @updateURL    https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @downloadURL  https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @description  复制 B 站当前分 P 或抖音公开视频的有声 MP4，或 YouTube 当前视频的播放地址。
@@ -144,6 +144,24 @@
     constructor() { super('抖音 CDN 拒绝站外播放（HTTP 403）'); }
   }
 
+  // 有些油猴操作在取消后仍然没有回调。由脚本结束等待，并忽略迟到的结果。
+  async function waitForGM(operation, signal, cancel) {
+    let onAbort;
+    const interrupted = new Promise((_, reject) => {
+      onAbort = () => {
+        reject(signal.reason);
+        cancel?.();
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([interrupted, operation]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   async function readDouyinRange(url, start, end, signal) {
     signal.throwIfAborted();
     const request = GM.xmlHttpRequest({
@@ -154,10 +172,8 @@
         if (event.loaded > 65536) request.abort();
       },
     });
-    const abort = () => request.abort();
-    signal.addEventListener('abort', abort, { once: true });
     try {
-      const result = await request;
+      const result = await waitForGM(request, signal, () => request.abort());
       signal.throwIfAborted();
       if (result.status === 403) throw new ExternalPlaybackDenied();
       if (result.status !== 206) throw new Error('站外分段读取失败（HTTP ' + result.status + '）');
@@ -173,8 +189,6 @@
       signal.throwIfAborted();
       if (error instanceof Error) throw error;
       throw new Error('站外读取失败，请检查网络或油猴的 CDN 访问权限');
-    } finally {
-      signal.removeEventListener('abort', abort);
     }
   }
 
@@ -251,12 +265,13 @@
     if (external) await read(fileSize - 1, 1);
   }
 
-  async function douyinLink(video, signal) {
+  async function douyinLink(video, signal, setStage) {
     const checked = new Set();
     let lastError;
     for (let attempt = 0; attempt < 2; attempt++) {
       let links;
       try {
+        setStage('获取抖音播放地址');
         links = await embedLinks(video.id, signal);
       } catch (error) {
         signal.throwIfAborted();
@@ -266,11 +281,12 @@
         if (checked.has(link)) continue;
         checked.add(link);
         try {
+          setStage('验证站外播放');
           await checkTracks(link, null, AbortSignal.any([signal, AbortSignal.timeout(12000)]));
           return link;
         } catch (error) {
           signal.throwIfAborted();
-          lastError = error;
+          lastError = error.name === 'TimeoutError' ? new Error('验证站外播放超时，请重试') : error;
         }
       }
       // 官方播放器有时会重新分配 CDN，只尝试它实际返回的新地址。
@@ -513,19 +529,34 @@
     active = request;
     clearTimeout(resetTimer);
     button.disabled = true;
-    showStatus(video.youtube ? '正在复制…' : '正在检查播放地址…');
+    let stage;
+    const setStage = name => {
+      stage = name;
+      showStatus('正在' + name + '…');
+    };
+    const deadline = isDouyin ? setTimeout(() => {
+      const message = stage === '写入剪贴板' ? '油猴未在限时内确认写入，可粘贴检查或重试' : stage + '超时，请重试';
+      request.abort(new Error(message));
+    }, 45000) : null;
     try {
-      const link = video.youtube || await (isDouyin ? douyinLink(video, request.signal) : bilibiliLink(video, request.signal));
-      if (refresh()?.key !== video.key || request.signal.aborted) return;
+      if (isBili) setStage('检查播放地址');
+      const link = video.youtube || await (isDouyin ? douyinLink(video, request.signal, setStage) : bilibiliLink(video, request.signal));
+      if (refresh()?.key !== video.key) return;
+      request.signal.throwIfAborted();
+      setStage('写入剪贴板');
+      const writeSignal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
       try {
-        await GM.setClipboard(link, 'text');
+        await waitForGM(GM.setClipboard(link, 'text'), writeSignal);
       } catch {
+        request.signal.throwIfAborted();
+        if (writeSignal.aborted) throw new Error('油猴未在限时内确认写入，可粘贴检查或重试');
         throw new Error('写入剪贴板失败，请检查油猴剪贴板权限');
       }
       if (active === request) showStatus('已复制', 'success');
     } catch (error) {
       if (active === request) showStatus('复制失败：' + describe(error, isDouyin ? '无法在站外读取此抖音视频' : '无法连接 B 站接口，请检查网络'), 'error');
     } finally {
+      clearTimeout(deadline);
       if (active === request) {
         active = null;
         button.disabled = false;
