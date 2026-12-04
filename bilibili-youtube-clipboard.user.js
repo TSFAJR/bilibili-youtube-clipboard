@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.2.4
+// @version      1.2.5
 // @updateURL    https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @downloadURL  https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @description  复制 B 站当前分 P 或抖音公开视频的有声 MP4，或 YouTube 当前视频的播放地址。
@@ -145,7 +145,7 @@
   }
 
   // 有些油猴操作在取消后仍然没有回调。由脚本结束等待，并忽略迟到的结果。
-  async function waitForGM(operation, signal, cancel) {
+  async function waitForResult(operation, signal, cancel) {
     let onAbort;
     const interrupted = new Promise((_, reject) => {
       onAbort = () => {
@@ -162,7 +162,57 @@
     }
   }
 
-  async function readDouyinRange(url, start, end, signal) {
+  // 独立的 data: worker 只读取允许匿名跨域访问的公开媒体。
+  // 函数在 worker 内独立运行，不能引用页面变量。
+  function publicRangeWorker() {
+    self.onmessage = async ({ data: { url, start, end } }) => {
+      try {
+        if (self.origin !== 'null') throw new Error();
+        const response = await fetch(url, {
+          headers: { Range: 'bytes=' + start + '-' + end },
+          credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', cache: 'no-store',
+        });
+        const range = response.headers.get('Content-Range');
+        if (response.status === 206 && !range) throw new Error();
+        const bytes = new Uint8Array(end - start + 1);
+        let length = 0;
+        if (response.status === 206) {
+          const reader = response.body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (length + value.length > bytes.length) {
+              self.postMessage({ invalidRange: true });
+              return;
+            }
+            bytes.set(value, length);
+            length += value.length;
+          }
+        }
+        const buffer = bytes.buffer.slice(0, length);
+        self.postMessage({ status: response.status, response: buffer, responseHeaders: 'Content-Range: ' + range }, [buffer]);
+      } catch {
+        self.postMessage(null);
+      }
+    };
+  }
+  const workerURL = 'data:text/javascript;charset=utf-8,' + encodeURIComponent('(' + publicRangeWorker.toString() + ')()');
+
+  async function browserRange(url, start, end, signal) {
+    const worker = new Worker(workerURL);
+    try {
+      const result = new Promise((resolve, reject) => {
+        worker.onmessage = event => resolve(event.data);
+        worker.onerror = () => reject(new Error('浏览器未能启动匿名读取'));
+        worker.postMessage({ url, start, end });
+      });
+      return await waitForResult(result, AbortSignal.any([signal, AbortSignal.timeout(6000)]));
+    } finally {
+      worker.terminate();
+    }
+  }
+
+  async function extensionRange(url, start, end, signal) {
     signal.throwIfAborted();
     const request = GM.xmlHttpRequest({
       method: 'GET', url, anonymous: true, nocache: true, redirect: 'error',
@@ -172,9 +222,21 @@
         if (event.loaded > 65536) request.abort();
       },
     });
+    return waitForResult(request, signal, () => request.abort());
+  }
+
+  async function readDouyinRange(url, start, end, signal) {
+    signal.throwIfAborted();
     try {
-      const result = await waitForGM(request, signal, () => request.abort());
+      let result;
+      try {
+        result = await browserRange(url, start, end, signal);
+      } catch {
+        signal.throwIfAborted();
+      }
+      if (!result) result = await extensionRange(url, start, end, signal);
       signal.throwIfAborted();
+      if (result.invalidRange) throw new Error('抖音 CDN 返回的文件范围与请求不一致');
       if (result.status === 403) throw new ExternalPlaybackDenied();
       if (result.status !== 206) throw new Error('站外分段读取失败（HTTP ' + result.status + '）');
       const range = /^content-range:\s*bytes (\d+)-(\d+)\/(\d+)\s*$/im.exec(result.responseHeaders);
@@ -186,6 +248,10 @@
       }
       return { bytes, total };
     } catch (error) {
+      if (signal.reason?.name === 'TimeoutError') {
+        const position = start === 0 ? '文件头' : start === end ? '片尾' : '轨道信息';
+        throw new DOMException('验证站外播放超时（' + new URL(url).hostname + '，' + position + '），请重试', 'TimeoutError');
+      }
       signal.throwIfAborted();
       if (error instanceof Error) throw error;
       throw new Error('站外读取失败，请检查网络或油猴的 CDN 访问权限');
@@ -295,7 +361,7 @@
           if (error.name === 'TimeoutError') {
             timedOut.add(link);
             refreshLinks = true;
-            lastError = new Error('验证站外播放超时，请重试');
+            lastError = new Error(error.message);
           } else {
             lastError = error;
             if (error instanceof ExternalPlaybackDenied) refreshLinks = true;
@@ -559,7 +625,7 @@
       setStage('写入剪贴板');
       const writeSignal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
       try {
-        await waitForGM(GM.setClipboard(link, 'text'), writeSignal);
+        await waitForResult(GM.setClipboard(link, 'text'), writeSignal);
       } catch {
         request.signal.throwIfAborted();
         if (writeSignal.aborted) throw new Error('油猴未在限时内确认写入，可粘贴检查或重试');
