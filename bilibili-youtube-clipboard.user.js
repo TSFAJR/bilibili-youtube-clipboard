@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.2.3
+// @version      1.2.4
 // @updateURL    https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @downloadURL  https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @description  复制 B 站当前分 P 或抖音公开视频的有声 MP4，或 YouTube 当前视频的播放地址。
@@ -194,15 +194,17 @@
 
   // 只读取 MP4 的 box 头部和轨道类型。按 box 大小跳过媒体数据，包括位于 moov 之前的 mdat。
   async function checkTracks(url, fileSize, signal) {
-    const windowSize = 16384;
     const external = fileSize == null;
     let windowStart = -1;
     let bytes = new Uint8Array();
     async function read(offset, count) {
       if (offset < windowStart || offset + count > windowStart + bytes.length) {
+        // 抖音的轨道表经常超过 16 KiB。扩大首次窗口，后续仍按需跳读。
+        const windowSize = external && offset === 0 ? 65536 : 16384;
         const end = Math.min(offset + windowSize, fileSize ?? Infinity) - 1;
         if (external) {
-          const part = await readDouyinRange(url, offset, end, signal);
+          const readSignal = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+          const part = await readDouyinRange(url, offset, end, readSignal);
           if (fileSize != null && fileSize !== part.total) throw new Error('抖音 CDN 返回的文件大小发生变化');
           fileSize = part.total;
           bytes = part.bytes;
@@ -267,30 +269,41 @@
 
   async function douyinLink(video, signal, setStage) {
     const checked = new Set();
+    const timedOut = new Set();
     let lastError;
     for (let attempt = 0; attempt < 2; attempt++) {
       let links;
       try {
-        setStage('获取抖音播放地址');
+        setStage(attempt ? '重新获取抖音播放地址' : '获取抖音播放地址');
         links = await embedLinks(video.id, signal);
       } catch (error) {
         signal.throwIfAborted();
         throw lastError || error;
       }
-      for (const link of links) {
-        if (checked.has(link)) continue;
+      // 第二轮优先选官方播放器新返回的地址，同一超时地址最多再试一次。
+      const fresh = links.filter(link => !checked.has(link));
+      const retry = links.filter(link => timedOut.has(link));
+      let refreshLinks = false;
+      for (const link of new Set([...fresh, ...retry])) {
         checked.add(link);
         try {
           setStage('验证站外播放');
-          await checkTracks(link, null, AbortSignal.any([signal, AbortSignal.timeout(12000)]));
+          await checkTracks(link, null, signal);
           return link;
         } catch (error) {
           signal.throwIfAborted();
-          lastError = error.name === 'TimeoutError' ? new Error('验证站外播放超时，请重试') : error;
+          if (error.name === 'TimeoutError') {
+            timedOut.add(link);
+            refreshLinks = true;
+            lastError = new Error('验证站外播放超时，请重试');
+          } else {
+            lastError = error;
+            if (error instanceof ExternalPlaybackDenied) refreshLinks = true;
+          }
         }
       }
       // 官方播放器有时会重新分配 CDN，只尝试它实际返回的新地址。
-      if (!(lastError instanceof ExternalPlaybackDenied)) break;
+      if (!refreshLinks) break;
     }
     throw lastError;
   }
