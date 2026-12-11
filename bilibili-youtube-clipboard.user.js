@@ -1,10 +1,13 @@
 // ==UserScript==
 // @name         复制到剪切板
 // @namespace    https://github.com/TSFAJR/bilibili-youtube-clipboard
-// @version      1.2.5
+// @version      1.2.6
+// @author       Mystara
+// @icon        data:image/png;base64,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
+// @icon64      data:image/png;base64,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
 // @updateURL    https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
 // @downloadURL  https://raw.githubusercontent.com/TSFAJR/bilibili-youtube-clipboard/main/bilibili-youtube-clipboard.user.js
-// @description  复制 B 站当前分 P 或抖音公开视频的有声 MP4，或 YouTube 当前视频的播放地址。
+// @description  复制 B 站当前分 P 的有声 MP4、抖音公开视频的 v11 有声 MP4 或 YouTube 当前视频的播放地址。
 // @match        https://www.bilibili.com/*
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -28,19 +31,32 @@
   function mediaURL(value) {
     if (!value || !URL.canParse(value, embedSite)) return null;
     const url = new URL(value, embedSite);
-    return url.protocol === 'https:' && /(^|\.)douyinvod\.com$/.test(url.hostname) ? url.href : null;
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+    return /(^|\.)douyinvod\.com$/.test(url.hostname) ? url.href : null;
+  }
+
+  function isV11(link) {
+    return /^v11(?:-[a-z0-9]+)*\.douyinvod\.com$/.test(new URL(link).hostname);
+  }
+
+  function v11Priority(link) {
+    return new URL(link).hostname === 'v11-weba.douyinvod.com' ? 0 : 1;
   }
 
   // 只在本脚本创建的官方播放器内读取它自己的 video；其他嵌入页不运行按钮逻辑。
   if (location.origin === embedSite) {
     const id = workId(new URL(location.href).searchParams.get('vid'));
     if (window !== window.parent && window.name === bridgeTag && id) {
+      let firstSourceAt;
       const report = () => {
         const video = document.querySelector('#mse video, video');
         if (!video) return false;
         const sources = [video.currentSrc, video.getAttribute('src'), ...Array.from(video.querySelectorAll('source'), el => el.src)];
         const links = [...new Set(sources.map(mediaURL).filter(Boolean))];
         if (!links.length) return false;
+        // 播放器可能稍后才补上备用 source，给它三个轮询周期。
+        firstSourceAt ??= performance.now();
+        if (!links.some(isV11) && performance.now() - firstSourceAt < 750) return false;
         window.parent.postMessage({ tag: bridgeTag, id, links }, douyinSite);
         return true;
       };
@@ -103,7 +119,10 @@
             event.data?.tag !== bridgeTag || event.data.id !== id) return;
         if (!Array.isArray(event.data.links)) return;
         const links = event.data.links.filter(link => typeof link === 'string').map(mediaURL).filter(Boolean);
-        if (links.length) { stop(); resolve(links); }
+        if (links.length) {
+          stop();
+          resolve(links.filter(isV11));
+        }
       };
       const timer = setTimeout(() => { stop(); reject(new Error('官方播放器未提供当前作品的 MP4 地址')); }, 20000);
       window.addEventListener('message', onMessage);
@@ -336,22 +355,28 @@
   async function douyinLink(video, signal, setStage) {
     const checked = new Set();
     const timedOut = new Set();
+    const maxAttempts = 3;
     let lastError;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       let links;
       try {
-        setStage(attempt ? '重新获取抖音播放地址' : '获取抖音播放地址');
+        setStage('查找抖音 v11 地址（' + attempt + '/' + maxAttempts + '）');
         links = await embedLinks(video.id, signal);
       } catch (error) {
         signal.throwIfAborted();
         throw lastError || error;
       }
-      // 第二轮优先选官方播放器新返回的地址，同一超时地址最多再试一次。
+      // 保留官方签名，优先选新地址，同一超时地址最多再试一次。
+      if (!links.length) continue;
+      links.sort((a, b) => v11Priority(a) - v11Priority(b));
       const fresh = links.filter(link => !checked.has(link));
       const retry = links.filter(link => timedOut.has(link));
+      if (!fresh.length && !retry.length) continue;
       let refreshLinks = false;
       for (const link of new Set([...fresh, ...retry])) {
+        const firstCheck = !checked.has(link);
         checked.add(link);
+        timedOut.delete(link);
         try {
           setStage('验证站外播放');
           await checkTracks(link, null, signal);
@@ -359,7 +384,7 @@
         } catch (error) {
           signal.throwIfAborted();
           if (error.name === 'TimeoutError') {
-            timedOut.add(link);
+            if (firstCheck) timedOut.add(link);
             refreshLinks = true;
             lastError = new Error(error.message);
           } else {
@@ -371,7 +396,7 @@
       // 官方播放器有时会重新分配 CDN，只尝试它实际返回的新地址。
       if (!refreshLinks) break;
     }
-    throw lastError;
+    throw lastError || new Error('抖音本次未提供 v11 地址，请稍后重试');
   }
 
   async function bilibiliLink(video, signal) {
